@@ -25,6 +25,7 @@
 #include "cpu/rv64/cpu_isa_traits.hpp"
 #include "cpu/rv64/gemm/rvjit_gemm.hpp"
 #include "cpu/rv64/jit_uni_postops_kernel.hpp"
+#include "cpu/rv64/rvv_weights_layout.hpp"
 
 namespace dnnl {
 namespace impl {
@@ -58,6 +59,10 @@ struct rvv_matmul_t : public primitive_t {
             const memory_desc_wrapper bias_mdw = bias_md_;
 
             VDISPATCH_MATMUL(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "");
+            VDISPATCH_MATMUL(at_origin(src_md_) && at_origin(weights_md_)
+                            && at_origin(dst_md_) && at_origin(bias_md_),
+                    VERBOSE_UNSUPPORTED_FEATURE,
+                    "submemory at a nonzero offset");
 
             VDISPATCH_MATMUL(!src_mdw.has_runtime_dims_or_strides()
                             && !weights_mdw.has_runtime_dims_or_strides()
@@ -122,6 +127,9 @@ struct rvv_matmul_t : public primitive_t {
                     = is_f32_path_ ? smask_t::post_ops : smask_t::none;
             VDISPATCH_MATMUL(attr()->has_default_values(attr_skip_mask, dst_dt),
                     VERBOSE_UNSUPPORTED_ATTR);
+
+            // Weights left to the primitive are laid out once it is tuned
+            wei_any_ = weights_md_.format_kind == format_kind::any;
 
             // Resolve the primary and the post-op binary src1 formats before any
             // layout / post-op check: a post-op binary src1 may be format_any and
@@ -299,6 +307,11 @@ struct rvv_matmul_t : public primitive_t {
         dim_t KB_ = 0;
         dim_t m_unroll_ = 0;
         bool do_copy_ = false;
+        // Weights of format any, laid out as the panels of the kernel's
+        // strips (`prepacked_`) unless N is shorter than one strip
+        bool wei_any_ = false;
+        bool prepacked_ = false;
+        gemm_utils::rvjit_gemm_panels_t panels_;
         // A-copy workspace booked in the scratchpad: number of per-thread
         // slices (0 = not booked) and the byte size of one slice. Covers both
         // the full GEMM partition and the parallel batch loop in execute().
@@ -310,6 +323,7 @@ struct rvv_matmul_t : public primitive_t {
 
     private:
         status_t init_scratchpad();
+        status_t init_panels();
     };
 
     rvv_matmul_t(const pd_t *apd) : primitive_t(apd) {}
